@@ -16,6 +16,10 @@ Breaking changes
 
 Fixes
 
+- The [email] settings are read with `splunk btool`, not through REST. The REST call
+  returned HTTP 401 on a Splunk 10 search head cluster.
+- `forceCsvResults = true` is set, so Splunk 10 stores the results as gzip CSV and not
+  in its internal SRS format (`results.srs.zst`).
 - Several recipients now work. The old code passed the raw string to `sendmail`.
 - The cleaned file is written to a private temporary directory and removed after
   sending. Before, `out.csv` was left in the current directory and concurrent alerts
@@ -34,7 +38,7 @@ Packaging
 - Removed `metadata/local.meta`, which held role names from the original author's
   server, and the duplicate `default/ui/alerts/mailgz.html` (Splunk reads
   `default/data/ui/alerts/`).
-- Added tests (pytest, with a local SMTP server and a fake REST endpoint),
+- Added tests (pytest, with a local SMTP server and a fake `splunk btool`),
   `build-package.sh` and a full README.
 
 ## 1.0

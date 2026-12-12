@@ -9,15 +9,14 @@ Usage examples:
 Needs: pip install pytest aiosmtpd
 
 The end to end tests run mailgz.py as a subprocess with the same stdin payload
-that splunkd sends. A small HTTP server stands in for the Splunk REST API
-(the [email] stanza of alert_actions.conf) and a real SMTP server on 127.0.0.1
-(aiosmtpd) receives the message. There is no live Splunk in these tests.
+that splunkd sends. A fake $SPLUNK_HOME/bin/splunk prints the [email] stanza
+the way "splunk btool alert_actions list email" does, and a real SMTP server on
+127.0.0.1 (aiosmtpd) receives the message. There is no live Splunk in these tests.
 """
 
 import csv
 import email
 import gzip
-import http.server
 import io
 import json
 import os
@@ -26,7 +25,6 @@ import socket
 import ssl
 import subprocess
 import sys
-import threading
 from email import policy
 
 import pytest
@@ -36,7 +34,6 @@ import mailgz
 
 SCRIPT = os.path.join(os.path.dirname(__file__), os.pardir, "bin", "mailgz.py")
 ALERT_ACTIONS_CONF = os.path.join(os.path.dirname(__file__), os.pardir, "default", "alert_actions.conf")
-SYSTEM_TOKEN = "system-token"
 SESSION_TOKEN = "session-token"
 
 
@@ -48,6 +45,8 @@ def test_alert_actions_conf_does_not_set_execute_cmd():
     assert parser.has_option("mailgz", "payload_format")
     assert not parser.has_option("mailgz", "alert.execute.cmd")
     assert parser.get("mailgz", "python.required") == "3.9,3.13"
+    assert parser.get("mailgz", "forceCsvResults") == "true"
+    assert not parser.has_option("mailgz", "passSystemAuth")
 
 
 # ---------------------------------------------------------------- unit tests
@@ -200,49 +199,6 @@ def tls_context(tmp_path_factory):
     return context
 
 
-class FakeSplunkRest:
-    """Serves the [email] stanza the way /servicesNS/nobody/system/configs/conf-alert_actions/email does."""
-
-    def __init__(self, settings, status=200):
-        self.requests = []
-        outer = self
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):
-                outer.requests.append((self.path, self.headers.get("Authorization")))
-                body = json.dumps({"entry": [{"name": "email", "content": settings}]}).encode()
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def log_message(self, *args):
-                pass
-
-        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-        self.uri = "http://127.0.0.1:%d" % self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-
-    def stop(self):
-        self.server.shutdown()
-        self.server.server_close()
-
-
-@pytest.fixture
-def rest_factory():
-    servers = []
-
-    def make(settings, status=200):
-        server = FakeSplunkRest(settings, status)
-        servers.append(server)
-        return server
-
-    yield make
-    for server in servers:
-        server.stop()
-
-
 class Run:
     def __init__(self, tmp_path):
         self.tmp = tmp_path / "tmp"
@@ -250,18 +206,34 @@ class Run:
         self.splunk_home = tmp_path / "splunk"
         (self.splunk_home / "var" / "log" / "splunk").mkdir(parents=True)
         self.results = tmp_path / "results.csv.gz"
+        self.btool_calls = tmp_path / "btool-calls.txt"
         write_results(self.results, ["_time", "host", "_raw", "count"],
                       [["1700000000", "h1", "raw one", "1"], ["1700000001", "h2", "raw two", "2"]])
 
-    def execute(self, rest, recipients="a@example.com", search_name="My report", flag="--execute", **extra):
+    def email_settings(self, settings, exit_code=0):
+        """Install a fake splunk binary that answers btool with this [email] stanza."""
+        binary = self.splunk_home / "bin" / "splunk"
+        binary.parent.mkdir(exist_ok=True)
+        body = "[email]\n" + "".join("%s = %s\n" % item for item in settings.items())
+        binary.write_text(
+            "#!%s\n"
+            "import sys\n"
+            "open(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+            "sys.stdout.write(%r)\n"
+            "sys.stderr.write('fake btool error\\n' if %d else '')\n"
+            "sys.exit(%d)\n" % (sys.executable, str(self.btool_calls), body, exit_code, exit_code))
+        binary.chmod(0o755)
+
+    def btool_commands(self):
+        return self.btool_calls.read_text().splitlines() if self.btool_calls.exists() else []
+
+    def execute(self, recipients="a@example.com", search_name="My report", flag="--execute", **extra):
         payload = {
             "search_name": search_name,
             "results_link": "https://splunk.example.com/app/search/@go?sid=1",
             "results_file": str(self.results),
-            "server_uri": rest.uri,
             "server_host": "splunk01",
             "session_key": SESSION_TOKEN,
-            "system_authtoken": SYSTEM_TOKEN,
             "configuration": {"recipients": recipients, "result_count": "2"},
         }
         payload.update(extra)
@@ -290,10 +262,10 @@ def attachment_of(envelope):
 
 # ------------------------------------------------------------ end to end
 
-def test_sends_gzip_csv_without_internal_columns(run, smtp, rest_factory):
+def test_sends_gzip_csv_without_internal_columns(run, smtp):
     sink, smtp_port = smtp
-    rest = rest_factory({"mailserver": "127.0.0.1:%d" % smtp_port, "from": "splunk"})
-    result = run.execute(rest, recipients="a@example.com, b@example.com")
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port, "from": "splunk"})
+    result = run.execute(recipients="a@example.com, b@example.com")
     assert result.returncode == 0, result.stderr.decode()
 
     (envelope,) = sink.envelopes
@@ -311,51 +283,41 @@ def test_sends_gzip_csv_without_internal_columns(run, smtp, rest_factory):
     assert attachment.get_content_type() == "application/gzip"
     assert read_gz_csv(attachment.get_content()) == [["host", "count"], ["h1", "1"], ["h2", "2"]]
 
-    path, authorization = rest.requests[0]
-    assert path.startswith("/servicesNS/nobody/system/configs/conf-alert_actions/email")
-    assert authorization == "Splunk " + SYSTEM_TOKEN
+    assert run.btool_commands() == ["btool alert_actions list email"]
     assert run.leftovers() == []
 
 
-def test_falls_back_to_session_key_without_system_token(run, smtp, rest_factory):
+def test_sender_keeps_domain_from_email_settings(run, smtp):
     sink, smtp_port = smtp
-    rest = rest_factory({"mailserver": "127.0.0.1:%d" % smtp_port})
-    result = run.execute(rest, system_authtoken="")
-    assert result.returncode == 0, result.stderr.decode()
-    assert rest.requests[0][1] == "Splunk " + SESSION_TOKEN
-
-
-def test_sender_keeps_domain_from_email_settings(run, smtp, rest_factory):
-    sink, smtp_port = smtp
-    rest = rest_factory({"mailserver": "127.0.0.1:%d" % smtp_port, "from": "alerts@corp.example"})
-    assert run.execute(rest).returncode == 0
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port, "from": "alerts@corp.example"})
+    assert run.execute().returncode == 0
     assert sink.envelopes[0].mail_from == "alerts@corp.example"
 
 
-def test_sends_more_than_fifty_thousand_rows(run, smtp, rest_factory):
+def test_sends_more_than_fifty_thousand_rows(run, smtp):
     sink, smtp_port = smtp
     write_results(run.results, ["_time", "n"], [[str(i), str(i)] for i in range(60_000)])
-    rest = rest_factory({"mailserver": "127.0.0.1:%d" % smtp_port})
-    result = run.execute(rest)
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
+    result = run.execute()
     assert result.returncode == 0, result.stderr.decode()
     rows = read_gz_csv(attachment_of(sink.envelopes[0]).get_content())
     assert len(rows) == 60_001
     assert rows[0] == ["n"] and rows[-1] == ["59999"]
 
 
-def test_non_ascii_search_name(run, smtp, rest_factory):
+def test_non_ascii_search_name(run, smtp):
     sink, smtp_port = smtp
-    rest = rest_factory({"mailserver": "127.0.0.1:%d" % smtp_port})
-    assert run.execute(rest, search_name="Rapporto città / Café").returncode == 0
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
+    assert run.execute(search_name="Rapporto città / Café").returncode == 0
     message = parse(sink.envelopes[0])
     assert message["Subject"] == "Splunk results for Rapporto città / Café"
     assert attachment_of(sink.envelopes[0]).get_filename() == "Rapporto città _ Café.csv.gz"
 
 
-def test_allowed_domain_list_removes_recipients(run, smtp, rest_factory):
+def test_allowed_domain_list_removes_recipients(run, smtp):
     sink, smtp_port = smtp
-    rest = rest_factory({"mailserver": "127.0.0.1:%d" % smtp_port, "allowedDomainList": "example.com"})
-    result = run.execute(rest, recipients="a@example.com, b@evil.org")
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port, "allowedDomainList": "example.com"})
+    result = run.execute(recipients="a@example.com, b@evil.org")
     assert result.returncode == 0, result.stderr.decode()
     assert sink.envelopes[0].rcpt_tos == ["a@example.com"]
     assert "b@evil.org" in result.stderr.decode()
@@ -365,113 +327,139 @@ def test_allowed_domain_list_removes_recipients(run, smtp, rest_factory):
     ("deny_all", "a@example.com"),
     ("example.com", "b@evil.org"),
 ])
-def test_allowed_domain_list_blocks_everything(run, smtp, rest_factory, allowed_list, recipients):
+def test_allowed_domain_list_blocks_everything(run, smtp, allowed_list, recipients):
     sink, smtp_port = smtp
-    rest = rest_factory({"mailserver": "127.0.0.1:%d" % smtp_port, "allowedDomainList": allowed_list})
-    result = run.execute(rest, recipients=recipients)
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port, "allowedDomainList": allowed_list})
+    result = run.execute(recipients=recipients)
     assert result.returncode == 2
     assert sink.envelopes == []
     assert run.leftovers() == []
 
 
-def test_fails_closed_when_rest_is_denied(run, smtp, rest_factory):
+def test_fails_closed_when_btool_fails(run, smtp):
     sink, smtp_port = smtp
-    rest = rest_factory({"mailserver": "127.0.0.1:%d" % smtp_port}, status=403)
-    result = run.execute(rest)
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port}, exit_code=1)
+    result = run.execute()
     assert result.returncode == 2
     assert sink.envelopes == []
-    assert "403" in result.stderr.decode()
+    assert "btool exited with 1" in result.stderr.decode()
 
 
-def test_fails_without_token(run, smtp, rest_factory):
+def test_fails_without_splunk_home(run, smtp):
     sink, smtp_port = smtp
-    rest = rest_factory({"mailserver": "127.0.0.1:%d" % smtp_port})
-    result = run.execute(rest, system_authtoken="", session_key="")
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
+    payload = {"search_name": "x", "results_file": str(run.results),
+               "configuration": {"recipients": "a@example.com"}}
+    env = {k: v for k, v in os.environ.items() if k != "SPLUNK_HOME"}
+    result = subprocess.run([sys.executable, "-I", SCRIPT, "--execute"], input=json.dumps(payload).encode(),
+                            capture_output=True, env=env, timeout=60)
     assert result.returncode == 2
+    assert sink.envelopes == []
+    assert "SPLUNK_HOME is not set" in result.stderr.decode()
+
+
+def test_missing_results_file_points_to_forcecsvresults(run, smtp):
+    sink, smtp_port = smtp
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
+    result = run.execute(results_file=str(run.results.with_name("results.srs.zst")))
+    assert result.returncode == 2
+    assert sink.envelopes == []
+    assert "forceCsvResults" in result.stderr.decode()
+    assert run.leftovers() == []
+
+
+def test_btool_values_may_contain_equals_signs():
+    text = "[email]\nmailserver = smtp.example.com:25\nfrom = a=b@example.com\nauth_password = $7$x=\n"
+    assert mailgz.parse_btool_stanza(text) == {
+        "mailserver": "smtp.example.com:25", "from": "a=b@example.com", "auth_password": "$7$x="}
+
+
+def test_btool_parser_ignores_other_stanzas():
+    text = "[other]\nmailserver = wrong\n[email]\nmailserver = right\n[third]\nmailserver = wrong\n"
+    assert mailgz.parse_btool_stanza(text) == {"mailserver": "right"}
+
+
+def test_no_recipients(run, smtp):
+    sink, smtp_port = smtp
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
+    result = run.execute(recipients="  ")
+    assert result.returncode == 2
+    assert run.btool_commands() == []
     assert sink.envelopes == []
 
 
-def test_no_recipients(run, smtp, rest_factory):
-    sink, smtp_port = smtp
-    rest = rest_factory({"mailserver": "127.0.0.1:%d" % smtp_port})
-    result = run.execute(rest, recipients="  ")
-    assert result.returncode == 2
-    assert rest.requests == []
-    assert sink.envelopes == []
-
-
-def test_smtp_down_returns_error_and_cleans_up(run, rest_factory):
-    rest = rest_factory({"mailserver": "127.0.0.1:%d" % free_port()})
-    result = run.execute(rest)
+def test_smtp_down_returns_error_and_cleans_up(run):
+    run.email_settings({"mailserver": "127.0.0.1:%d" % free_port()})
+    result = run.execute()
     assert result.returncode == 2
     assert "mailgz failed" in result.stderr.decode()
     assert run.leftovers() == []
 
 
-def test_header_injection_in_search_name_is_rejected(run, smtp, rest_factory):
+def test_header_injection_in_search_name_is_rejected(run, smtp):
     sink, smtp_port = smtp
-    rest = rest_factory({"mailserver": "127.0.0.1:%d" % smtp_port})
-    result = run.execute(rest, search_name="x\r\nBcc: evil@evil.org")
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
+    result = run.execute(search_name="x\r\nBcc: evil@evil.org")
     assert result.returncode == 2
     assert sink.envelopes == []
     assert run.leftovers() == []
 
 
-def test_unsupported_flag(run, rest_factory):
-    rest = rest_factory({})
-    result = run.execute(rest, flag="--other")
+def test_unsupported_flag(run):
+    run.email_settings({})
+    result = run.execute(flag="--other")
     assert result.returncode == 1
     assert "Unsupported execution mode" in result.stderr.decode()
 
 
-def test_log_file_is_written(run, smtp, rest_factory):
+def test_log_file_is_written(run, smtp):
     sink, smtp_port = smtp
-    rest = rest_factory({"mailserver": "127.0.0.1:%d" % smtp_port})
-    assert run.execute(rest).returncode == 0
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
+    assert run.execute().returncode == 0
     log = (run.splunk_home / "var" / "log" / "splunk" / "mailgz.log").read_text()
     assert "Sending alert My report (2 rows) to: a@example.com" in log
-    assert "system-token" not in log and "session-token" not in log
+    assert "session-token" not in log
 
 
-def test_starttls(run, rest_factory, tls_context):
+def test_starttls(run, tls_context):
     sink = Sink()
     controller, port = start_smtp(sink, tls_context=tls_context)
     try:
-        rest = rest_factory({"mailserver": "127.0.0.1:%d" % port, "use_tls": "1"})
-        result = run.execute(rest)
+        run.email_settings({"mailserver": "127.0.0.1:%d" % port, "use_tls": "1"})
+        result = run.execute()
         assert result.returncode == 0, result.stderr.decode()
         assert len(sink.envelopes) == 1
     finally:
         controller.stop()
 
 
-def test_smtps(run, rest_factory, tls_context):
+def test_smtps(run, tls_context):
     sink = Sink()
     controller, port = start_smtp(sink, ssl_context=tls_context)
     try:
-        rest = rest_factory({"mailserver": "127.0.0.1:%d" % port, "use_ssl": "1"})
-        result = run.execute(rest)
+        run.email_settings({"mailserver": "127.0.0.1:%d" % port, "use_ssl": "1"})
+        result = run.execute()
         assert result.returncode == 0, result.stderr.decode()
         assert len(sink.envelopes) == 1
     finally:
         controller.stop()
 
 
-def test_certificate_is_checked_when_sslverifyservercert_is_set(run, rest_factory, tls_context):
+def test_certificate_is_checked_when_sslverifyservercert_is_set(run, tls_context):
     sink = Sink()
     controller, port = start_smtp(sink, tls_context=tls_context)
     try:
-        rest = rest_factory({"mailserver": "127.0.0.1:%d" % port, "use_tls": "1", "sslVerifyServerCert": "1"})
-        result = run.execute(rest)
+        run.email_settings({"mailserver": "127.0.0.1:%d" % port, "use_tls": "1", "sslVerifyServerCert": "1"})
+        result = run.execute()
         assert result.returncode == 2
         assert sink.envelopes == []
     finally:
         controller.stop()
 
 
-def test_auth_username_gives_a_warning(run, smtp, rest_factory):
+def test_auth_username_gives_a_warning(run, smtp):
     sink, smtp_port = smtp
-    rest = rest_factory({"mailserver": "127.0.0.1:%d" % smtp_port, "auth_username": "relay-user"})
-    result = run.execute(rest)
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port, "auth_username": "relay-user"})
+    result = run.execute()
     assert result.returncode == 0
     assert "does not support SMTP authentication" in result.stderr.decode()
