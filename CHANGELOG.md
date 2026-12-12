@@ -28,7 +28,8 @@ Fixes
 Packaging
 
 - `python.version` and `python.required` are declared in `alert_actions.conf`
-  (10.0 reads the first, 10.2 and later read the second), and `alert.execute.cmd` is explicit.
+  (10.0 reads the first, 10.2 and later read the second). `alert.execute.cmd` is not
+  set on purpose: with it, splunkd did not pass `--execute` and the script exited with 1.
 - `app.conf` has `[id]`, `[package]` and a semver version. `is_configured` is gone.
 - Removed `metadata/local.meta`, which held role names from the original author's
   server, and the duplicate `default/ui/alerts/mailgz.html` (Splunk reads

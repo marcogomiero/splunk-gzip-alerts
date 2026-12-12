@@ -29,7 +29,8 @@ Requires Python 3.9 or newer (Splunk Enterprise 10.x ships 3.9 and 3.13) and
 only uses the standard library.
 
 Usage examples:
-  # Started by splunkd, never by hand. Payload on stdin:
+  # Started by splunkd, never by hand. Payload on stdin. splunkd adds --execute
+  # only when alert.execute.cmd is not set in alert_actions.conf, so leave it unset:
   python3 mailgz.py --execute < payload.json
 
   # Run an alert action from a search, to test the app (SPL):
