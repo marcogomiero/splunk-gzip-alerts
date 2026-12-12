@@ -35,8 +35,19 @@ from aiosmtpd.controller import Controller
 import mailgz
 
 SCRIPT = os.path.join(os.path.dirname(__file__), os.pardir, "bin", "mailgz.py")
+ALERT_ACTIONS_CONF = os.path.join(os.path.dirname(__file__), os.pardir, "default", "alert_actions.conf")
 SYSTEM_TOKEN = "system-token"
 SESSION_TOKEN = "session-token"
+
+
+def test_alert_actions_conf_does_not_set_execute_cmd():
+    """splunkd stops passing --execute when alert.execute.cmd is set, and mailgz.py exits with 1."""
+    import configparser
+    parser = configparser.ConfigParser(interpolation=None, strict=True)
+    parser.read(ALERT_ACTIONS_CONF, encoding="utf-8")
+    assert parser.has_option("mailgz", "payload_format")
+    assert not parser.has_option("mailgz", "alert.execute.cmd")
+    assert parser.get("mailgz", "python.required") == "3.9,3.13"
 
 
 # ---------------------------------------------------------------- unit tests
