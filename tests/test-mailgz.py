@@ -135,12 +135,19 @@ def test_remove_fields_pads_short_rows(tmp_path):
     assert read_gz_csv(str(dst)) == [["a", "b", "c"], ["1", "", ""], ["1", "2", "3"]]
 
 
-def test_remove_fields_rejects_empty_file(tmp_path):
+def test_remove_fields_accepts_empty_file(tmp_path):
     src = tmp_path / "in.csv.gz"
     with gzip.open(src, "wb"):
         pass
-    with pytest.raises(ValueError):
-        mailgz.remove_fields(str(src), str(tmp_path / "out.csv.gz"))
+    assert mailgz.remove_fields(str(src), str(tmp_path / "out.csv.gz")) == 0
+
+
+def test_remove_fields_survives_nul_and_invalid_utf8(tmp_path):
+    src = tmp_path / "in.csv.gz"
+    with gzip.open(src, "wb") as f:
+        f.write(b"host,count\nh\x001,\xff2\n")
+    dst = tmp_path / "out.csv.gz"
+    assert mailgz.remove_fields(str(src), str(dst)) == 1
 
 
 def test_build_message_rejects_header_injection(tmp_path):
@@ -164,6 +171,12 @@ class Sink:
 
     def __init__(self):
         self.envelopes = []
+
+    async def handle_RCPT(self, server, session, envelope, address, rcpt_options):
+        if address.startswith("refused@"):
+            return "550 no such user"
+        envelope.rcpt_tos.append(address)
+        return "250 OK"
 
     async def handle_DATA(self, server, session, envelope):
         self.envelopes.append(envelope)
@@ -336,32 +349,69 @@ def test_allowed_domain_list_blocks_everything(run, smtp, allowed_list, recipien
     assert run.leftovers() == []
 
 
-def test_fails_closed_when_btool_fails(run, smtp):
+def test_falls_back_to_conf_files_when_btool_fails(run, smtp):
     sink, smtp_port = smtp
-    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port}, exit_code=1)
+    run.email_settings({"mailserver": "wrong"}, exit_code=1)
+    conf = run.splunk_home / "etc" / "system" / "local"
+    conf.mkdir(parents=True)
+    (conf / "alert_actions.conf").write_text("[email]\nmailserver = 127.0.0.1:%d\nfrom = a@corp.example\n" % smtp_port)
+    result = run.execute()
+    assert result.returncode == 0, result.stderr.decode()
+    assert sink.envelopes[0].mail_from == "a@corp.example"
+    assert "reading the alert_actions.conf files directly" in result.stderr.decode()
+
+
+def test_conf_file_precedence(tmp_path):
+    home = tmp_path
+    for rel, body in {
+        "etc/system/default/alert_actions.conf": "[email]\nmailserver = sysdefault\nfrom = sysdefault\nuse_tls = 0\n",
+        "etc/apps/b/default/alert_actions.conf": "[email]\nfrom = b-default\nuse_tls = 1\n",
+        "etc/apps/a/default/alert_actions.conf": "[default]\nfrom = a-global\n[email]\nuse_tls = 2\n",
+        "etc/apps/b/local/alert_actions.conf": "[email]\nuse_ssl = b-local\n",
+        "etc/system/local/alert_actions.conf": "# note\n[email]\nmailserver = syslocal\n",
+    }.items():
+        path = home / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+    settings = mailgz.read_email_settings_from_files(str(home))
+    assert settings == {"mailserver": "syslocal", "from": "a-global", "use_tls": "2", "use_ssl": "b-local"}
+
+
+def test_fails_when_btool_and_files_are_unusable(run, smtp):
+    sink, smtp_port = smtp
+    run.email_settings({"mailserver": "x"}, exit_code=1)
     result = run.execute()
     assert result.returncode == 2
     assert sink.envelopes == []
-    assert "btool exited with 1" in result.stderr.decode()
+    assert "no [email] settings found" in result.stderr.decode()
 
 
-def test_fails_without_splunk_home(run, smtp):
+def test_splunk_home_is_derived_from_the_script_location(tmp_path):
+    bin_dir = tmp_path / "etc" / "apps" / "splunk_gzip_alerts" / "bin"
+    bin_dir.mkdir(parents=True)
+    (tmp_path / "etc" / "system").mkdir()
+    shutil.copy(SCRIPT, bin_dir / "mailgz.py")
+    env = {k: v for k, v in os.environ.items() if k != "SPLUNK_HOME"}
+    code = "import sys; sys.path.insert(0, %r); import mailgz; print(mailgz.find_splunk_home())" % str(bin_dir)
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, env=env, text=True)
+    assert result.stdout.strip() == str(tmp_path)
+
+
+def test_srs_results_file_falls_back_to_csv_next_to_it(run, smtp):
     sink, smtp_port = smtp
     run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
-    payload = {"search_name": "x", "results_file": str(run.results),
-               "configuration": {"recipients": "a@example.com"}}
-    env = {k: v for k, v in os.environ.items() if k != "SPLUNK_HOME"}
-    result = subprocess.run([sys.executable, "-I", SCRIPT, "--execute"], input=json.dumps(payload).encode(),
-                            capture_output=True, env=env, timeout=60)
-    assert result.returncode == 2
-    assert sink.envelopes == []
-    assert "SPLUNK_HOME is not set" in result.stderr.decode()
+    srs = run.results.with_name("results.srs.zst")
+    srs.write_bytes(b"not csv")
+    shutil.copy(run.results, run.results.with_name("results.csv.gz")) if run.results.name != "results.csv.gz" else None
+    result = run.execute(results_file=str(srs))
+    assert result.returncode == 0, result.stderr.decode()
+    assert "using" in result.stderr.decode()
 
 
 def test_missing_results_file_points_to_forcecsvresults(run, smtp):
     sink, smtp_port = smtp
     run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
-    result = run.execute(results_file=str(run.results.with_name("results.srs.zst")))
+    result = run.execute(results_file=str(run.results.parent / "missing" / "results.srs.zst"))
     assert result.returncode == 2
     assert sink.envelopes == []
     assert "forceCsvResults" in result.stderr.decode()
@@ -463,3 +513,44 @@ def test_auth_username_gives_a_warning(run, smtp):
     result = run.execute()
     assert result.returncode == 0
     assert "does not support SMTP authentication" in result.stderr.decode()
+
+
+def test_refused_recipient_is_reported(run, smtp):
+    sink, smtp_port = smtp
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
+    result = run.execute(recipients="a@example.com, refused@example.com")
+    assert result.returncode == 3
+    assert sink.envelopes[0].rcpt_tos == ["a@example.com"]
+    assert "refused" in result.stderr.decode()
+
+
+@pytest.mark.parametrize("recipients", [
+    "Rossi, Mario <m@example.com>; Bianchi, Anna <a@example.com>",
+    "a%evil.org@example.com",
+    "plainword",
+])
+def test_invalid_recipients_stop_the_send(run, smtp, recipients):
+    sink, smtp_port = smtp
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
+    result = run.execute(recipients=recipients)
+    assert result.returncode == 2
+    assert sink.envelopes == []
+    assert "invalid recipient" in result.stderr.decode()
+
+
+def test_message_has_date_and_message_id(run, smtp):
+    sink, smtp_port = smtp
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
+    assert run.execute().returncode == 0
+    message = parse(sink.envelopes[0])
+    assert message["Date"] and message["Message-ID"]
+
+
+def test_empty_results_still_send_a_mail(run, smtp):
+    sink, smtp_port = smtp
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
+    with gzip.open(run.results, "wb"):
+        pass
+    result = run.execute()
+    assert result.returncode == 0, result.stderr.decode()
+    assert len(sink.envelopes) == 1
