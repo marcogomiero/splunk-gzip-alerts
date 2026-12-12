@@ -11,22 +11,25 @@ What the script does:
   1. Reads mailserver, from, use_ssl, use_tls, sslVerifyServerCert and
      allowedDomainList from the [email] stanza of alert_actions.conf (the same
      settings as Settings > Server settings > Email settings), with
-     "splunk btool". No token or REST call is needed.
+     "splunk btool", or from the conf files if btool fails. No token or REST call
+     is needed.
   2. Removes the recipients that allowedDomainList does not permit.
   3. Copies the results to a gzip CSV in a private temporary directory, without
      the columns whose name starts with "_" (_time, _raw, __mv_*, ...).
   4. Sends the message through the SMTP server and deletes the temporary files,
      also when sending fails.
 
-Exit code: 0 only when the SMTP server accepted the message. 1 for a wrong
-command line, 2 for any other failure. Details go to
+Exit code: 0 when the SMTP server accepted the message for every recipient. 1 for
+a wrong command line, 2 for any other failure, 3 when the server accepted the
+message but refused some recipients (the others did get it). Details go to
 $SPLUNK_HOME/var/log/splunk/mailgz.log and to stderr (splunkd.log).
 
 Not supported: SMTP authentication (auth_username is ignored with a warning),
 and the per-alert action.email.allowedDomainList of savedsearches.conf.
 
 Requires Python 3.9 or newer (Splunk Enterprise 10.x ships 3.9 and 3.13) and
-only uses the standard library. SPLUNK_HOME must be set, splunkd does that.
+only uses the standard library. SPLUNK_HOME is taken from the environment, or
+derived from the script location.
 
 alert_actions.conf must set forceCsvResults = true. Without it Splunk 10 can
 store the results in its internal SRS format (results.srs.zst) and there is no
@@ -64,6 +67,7 @@ import logging
 import logging.handlers
 import os
 import re
+import signal
 import smtplib
 import socket
 import ssl
@@ -71,11 +75,12 @@ import subprocess
 import sys
 import tempfile
 from email.message import EmailMessage
-from email.utils import getaddresses
+from email.utils import formatdate, getaddresses, make_msgid
 
 LOG = logging.getLogger("mailgz")
 
 TRUE_VALUES = ("1", "true", "t", "yes", "on")
+ADDRESS_RE = re.compile(r"[A-Za-z0-9._+\-]+@[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)+")
 
 
 def setup_logging():
@@ -150,32 +155,106 @@ def parse_btool_stanza(text):
     return settings
 
 
-def fetch_email_settings():
-    """Read the merged [email] stanza of alert_actions.conf with btool."""
+def find_splunk_home():
+    """SPLUNK_HOME from the environment, else derived from etc/apps/<app>/bin/mailgz.py."""
     splunk_home = os.environ.get("SPLUNK_HOME")
-    if not splunk_home:
-        raise RuntimeError("SPLUNK_HOME is not set")
-    command = [os.path.join(splunk_home, "bin", "splunk"), "btool", "alert_actions", "list", "email"]
-    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
-                            encoding="utf-8", errors="replace", timeout=120)
-    if result.returncode != 0:
-        raise RuntimeError("btool exited with %d: %s" % (result.returncode, result.stderr.strip()[:500]))
-    settings = parse_btool_stanza(result.stdout)
-    if not settings:
-        raise RuntimeError("btool returned no [email] stanza")
+    if splunk_home:
+        return splunk_home
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidate = os.path.normpath(os.path.join(here, os.pardir, os.pardir, os.pardir, os.pardir))
+    if os.path.isdir(os.path.join(candidate, "etc", "system")):
+        return candidate
+    raise RuntimeError("SPLUNK_HOME is not set and cannot be derived from %s" % here)
+
+
+def read_email_stanza(path):
+    """Return the settings of [default] and [email] from one conf file, [email] winning."""
+    default, email_stanza = {}, {}
+    current = None
+    with open(path, encoding="utf-8", errors="replace") as conf:
+        for line in conf:
+            line = line.strip()
+            if not line or line[0] in "#;":
+                continue
+            if line.startswith("["):
+                name = line[1:line.find("]")] if "]" in line else line[1:]
+                current = default if name == "default" else email_stanza if name == "email" else None
+            elif current is not None and "=" in line:
+                key, _, value = line.partition("=")
+                current[key.strip()] = value.strip()
+    default.update(email_stanza)
+    return default
+
+
+def read_email_settings_from_files(splunk_home):
+    """Merge alert_actions.conf like btool does in global context (fallback when btool fails).
+
+    From lowest to highest priority: system/default, app default directories,
+    app local directories, system/local. Between apps the one whose directory
+    name sorts first wins.
+    """
+    apps_dir = os.path.join(splunk_home, "etc", "apps")
+    try:
+        apps = sorted(os.listdir(apps_dir), reverse=True)
+    except OSError:
+        apps = []
+    paths = [os.path.join(splunk_home, "etc", "system", "default", "alert_actions.conf")]
+    paths += [os.path.join(apps_dir, app, "default", "alert_actions.conf") for app in apps]
+    paths += [os.path.join(apps_dir, app, "local", "alert_actions.conf") for app in apps]
+    paths.append(os.path.join(splunk_home, "etc", "system", "local", "alert_actions.conf"))
+    settings = {}
+    for path in paths:
+        if os.path.isfile(path):
+            settings.update(read_email_stanza(path))
     return settings
+
+
+def fetch_email_settings():
+    """Read the merged [email] stanza of alert_actions.conf: btool first, then the conf files."""
+    splunk_home = find_splunk_home()
+    command = [os.path.join(splunk_home, "bin", "splunk"), "btool", "alert_actions", "list", "email"]
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
+                                encoding="utf-8", errors="replace", timeout=60)
+        if result.returncode != 0:
+            raise RuntimeError("btool exited with %d: %s" % (result.returncode, result.stderr.strip()[:300]))
+        settings = parse_btool_stanza(result.stdout)
+        if settings:
+            return settings
+        raise RuntimeError("btool returned no [email] stanza")
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        LOG.warning("%s; reading the alert_actions.conf files directly", exc)
+    settings = read_email_settings_from_files(splunk_home)
+    if not settings:
+        raise RuntimeError("no [email] settings found in alert_actions.conf")
+    return settings
+
+
+def find_results_file(payload):
+    """Path of the gzip CSV results. Falls back to results.csv.gz next to a different results_file."""
+    results_file = payload.get("results_file")
+    if results_file and os.path.isfile(results_file) and not results_file.endswith(".zst"):
+        return results_file
+    if results_file:
+        sibling = os.path.join(os.path.dirname(results_file), "results.csv.gz")
+        if os.path.isfile(sibling):
+            LOG.warning("results_file %s is not a gzip CSV, using %s", results_file, sibling)
+            return sibling
+    raise FileNotFoundError(
+        "no gzip CSV results found (results_file=%r); check that forceCsvResults = true is set "
+        "for the mailgz stanza in alert_actions.conf" % results_file)
 
 
 def remove_fields(results_in, results_out):
     """Copy a gzip CSV without the columns that start with "_". Returns the row count."""
     csv.field_size_limit(2 ** 31 - 1)
     rows = 0
-    with gzip.open(results_in, "rt", encoding="utf-8", newline="") as infile, \
+    with gzip.open(results_in, "rt", encoding="utf-8", errors="replace", newline="") as infile, \
             gzip.open(results_out, "wt", encoding="utf-8", newline="") as outfile:
-        reader = csv.reader(infile)
+        reader = csv.reader(line.replace("\0", "") for line in infile)
         header = next(reader, None)
         if header is None:
-            raise ValueError("results file %s is empty" % results_in)
+            return 0
         keep = [i for i, name in enumerate(header) if not name.startswith("_")]
         writer = csv.writer(outfile)
         writer.writerow([header[i] for i in keep])
@@ -192,6 +271,8 @@ def build_message(payload, sender, recipients, attachment_path):
     message["Subject"] = "Splunk results for %s" % search_name
     message["From"] = sender
     message["To"] = ", ".join(recipients)
+    message["Date"] = formatdate(localtime=True)
+    message["Message-ID"] = make_msgid(domain=sender.rpartition("@")[2] or None)
     message.set_content(
         "Your search has returned %s events.\nView custom alert results in Splunk: %s"
         % (config.get("result_count", "?"), payload.get("results_link", "")))
@@ -220,10 +301,15 @@ def send_message(message, sender, recipients, settings):
         smtp = smtplib.SMTP_SSL(host, port, timeout=60, context=context)
     else:
         smtp = smtplib.SMTP(host, port, timeout=60)
-    with smtp:
+    try:
         if use_tls and not use_ssl:
             smtp.starttls(context=context)
-        smtp.send_message(message, from_addr=sender, to_addrs=recipients)
+        return smtp.send_message(message, from_addr=sender, to_addrs=recipients)
+    finally:
+        try:
+            smtp.quit()
+        except (smtplib.SMTPException, OSError):
+            smtp.close()
 
 
 def run(payload):
@@ -232,6 +318,9 @@ def run(payload):
     recipients = parse_recipients(config.get("recipients"))
     if not recipients:
         raise ValueError("no recipients configured for alert %s" % search_name)
+    invalid = [a for a in recipients if not ADDRESS_RE.fullmatch(a)]
+    if invalid:
+        raise ValueError("invalid recipient(s): %s" % ", ".join(invalid))
 
     settings = fetch_email_settings()
     recipients, removed = apply_allowed_domains(recipients, settings.get("allowedDomainList"))
@@ -245,18 +334,17 @@ def run(payload):
     if "@" not in sender:
         sender = "%s@%s" % (sender, payload.get("server_host") or socket.getfqdn())
 
-    results_file = payload.get("results_file")
-    if not results_file or not os.path.isfile(results_file):
-        raise FileNotFoundError(
-            "results file %r does not exist; check that forceCsvResults = true is set "
-            "for the mailgz stanza in alert_actions.conf" % results_file)
+    results_file = find_results_file(payload)
 
     with tempfile.TemporaryDirectory(prefix="mailgz-") as tmpdir:
         attachment = os.path.join(tmpdir, safe_filename(search_name) + ".csv.gz")
         rows = remove_fields(results_file, attachment)
         message = build_message(payload, sender, recipients, attachment)
         LOG.info("Sending alert %s (%d rows) to: %s", search_name, rows, ", ".join(recipients))
-        send_message(message, sender, recipients, settings)
+        refused = send_message(message, sender, recipients, settings)
+    if refused:
+        LOG.error("Alert %s: SMTP server refused: %s", search_name, refused)
+        return 3
     LOG.info("Alert %s sent", search_name)
 
 
@@ -265,13 +353,13 @@ def main(argv):
         print("FATAL Unsupported execution mode (expected --execute flag)", file=sys.stderr)
         return 1
     setup_logging()
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
     try:
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
-        run(payload)
+        return run(payload) or 0
     except Exception:
         LOG.exception("mailgz failed")
         return 2
-    return 0
 
 
 if __name__ == "__main__":

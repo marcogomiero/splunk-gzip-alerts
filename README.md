@@ -108,10 +108,18 @@ index=_internal sourcetype=splunkd component=sendmodalert action=mailgz
 
 The action exits with a non-zero code when it fails, so Splunk can see the failure. Tokens and results are never logged.
 
+## Notes
+
+- Use the trigger option **Once** in the alert. With **For each result** Splunk starts the action once per result, and each run mails the whole file.
+- A search with zero results still sends a mail, with an empty attachment.
+- A recipient that is not a plain `name@domain.tld` address stops the send. Names such as `Rossi, Mario <m@example.com>` are not accepted, use plain addresses.
+- If the SMTP server refuses some recipients, the others still get the mail and the action exits with code 3.
+- In an ad hoc `| sendalert` search the Statistics preview can start the action more than once, so you may get several mails while testing. A saved search runs it once.
+
 ## How it works
 
 1. Splunk starts `bin/mailgz.py --execute` and sends a JSON payload on stdin.
-2. The script runs `$SPLUNK_HOME/bin/splunk btool alert_actions list email` to read the `[email]` stanza. This needs no token and no REST call, so it works for every alert owner. The action sets `forceCsvResults = true`, because Splunk 10 can otherwise store results in its internal SRS format (`results.srs.zst`) and there would be no gzip CSV to read.
+2. The script runs `$SPLUNK_HOME/bin/splunk btool alert_actions list email` to read the `[email]` stanza. If btool fails, the script merges the `alert_actions.conf` files itself with the same precedence and logs a warning. This needs no token and no REST call, so it works for every alert owner. The action sets `forceCsvResults = true`, because Splunk 10 can otherwise store results in its internal SRS format (`results.srs.zst`) and there would be no gzip CSV to read.
 3. Recipients are parsed and filtered with `allowedDomainList`.
 4. The results file is copied to a temporary directory without the internal columns.
 5. The message is sent, and the temporary files are deleted whether or not the send worked. If reading the settings fails, nothing is sent.

@@ -20,6 +20,14 @@ Fixes
   returned HTTP 401 on a Splunk 10 search head cluster.
 - `forceCsvResults = true` is set, so Splunk 10 stores the results as gzip CSV and not
   in its internal SRS format (`results.srs.zst`).
+- A refused recipient is no longer ignored: the action exits with 3 and logs it.
+- Recipients must be plain addresses, so a pasted `Name, Surname <a@x.it>` list or
+  `a%evil.org@example.com` cannot reach the SMTP server.
+- Mails have Date and Message-ID headers. Zero results, NUL bytes and invalid UTF-8
+  in the results no longer stop the send. A failing QUIT after the server accepted
+  the message is no longer an error. SIGTERM removes the temporary files.
+- If btool fails, `[email]` is read from the conf files. `SPLUNK_HOME` is derived from
+  the script location when the environment lacks it.
 - Several recipients now work. The old code passed the raw string to `sendmail`.
 - The cleaned file is written to a private temporary directory and removed after
   sending. Before, `out.csv` was left in the current directory and concurrent alerts
