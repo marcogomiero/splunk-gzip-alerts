@@ -1,0 +1,6 @@
+dist/
+local/
+metadata/local.meta
+__pycache__/
+.pytest_cache/
+*.pyc

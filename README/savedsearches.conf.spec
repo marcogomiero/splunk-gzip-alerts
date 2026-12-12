@@ -1,4 +1,4 @@
 action.mailgz.param.result_count = <string>
-* Number of results returned 
+* Number of results returned
 action.mailgz.param.recipients = <string>
-* Recipients to recieve the mail
+* Recipients to receive the mail, separated by commas, semicolons or new lines
