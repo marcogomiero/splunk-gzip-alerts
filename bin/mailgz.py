@@ -10,8 +10,8 @@ and the full results are in the gzip CSV file named by payload["results_file"].
 What the script does:
   1. Reads mailserver, from, use_ssl, use_tls, sslVerifyServerCert and
      allowedDomainList from the [email] stanza of alert_actions.conf (the same
-     settings as Settings > Server settings > Email settings), through the
-     Splunk REST API.
+     settings as Settings > Server settings > Email settings), with
+     "splunk btool". No token or REST call is needed.
   2. Removes the recipients that allowedDomainList does not permit.
   3. Copies the results to a gzip CSV in a private temporary directory, without
      the columns whose name starts with "_" (_time, _raw, __mv_*, ...).
@@ -26,7 +26,11 @@ Not supported: SMTP authentication (auth_username is ignored with a warning),
 and the per-alert action.email.allowedDomainList of savedsearches.conf.
 
 Requires Python 3.9 or newer (Splunk Enterprise 10.x ships 3.9 and 3.13) and
-only uses the standard library.
+only uses the standard library. SPLUNK_HOME must be set, splunkd does that.
+
+alert_actions.conf must set forceCsvResults = true. Without it Splunk 10 can
+store the results in its internal SRS format (results.srs.zst) and there is no
+gzip CSV for this script to read.
 
 Usage examples:
   # Started by splunkd, never by hand. Payload on stdin. splunkd adds --execute
@@ -42,11 +46,12 @@ Usage examples:
   #     "search_name": "My report",
   #     "results_link": "https://splunk.example.com/app/search/@go?sid=1",
   #     "results_file": "/opt/splunk/var/run/splunk/dispatch/1/results.csv.gz",
-  #     "server_uri": "https://127.0.0.1:8089",
   #     "server_host": "splunk01",
-  #     "session_key": "<token>",
   #     "configuration": {"recipients": "first@example.com", "result_count": "112552"}
   #   }
+
+  # Check by hand what the script reads as email settings (as the splunk user):
+  #   $SPLUNK_HOME/bin/splunk btool alert_actions list email
 
   # Unit and end to end tests (pip install pytest aiosmtpd), from the repo root:
   #   python3 -m pytest
@@ -62,18 +67,15 @@ import re
 import smtplib
 import socket
 import ssl
+import subprocess
 import sys
 import tempfile
-import urllib.parse
-import urllib.request
 from email.message import EmailMessage
 from email.utils import getaddresses
 
 LOG = logging.getLogger("mailgz")
 
-LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 TRUE_VALUES = ("1", "true", "t", "yes", "on")
-EMAIL_SETTINGS_PATH = "/servicesNS/nobody/system/configs/conf-alert_actions/email"
 
 
 def setup_logging():
@@ -134,24 +136,34 @@ def apply_allowed_domains(recipients, allowed_domain_list):
     return allowed, removed
 
 
-def fetch_email_settings(payload):
-    """Read the [email] stanza of alert_actions.conf through the REST API."""
-    server_uri = payload.get("server_uri")
-    token = payload.get("system_authtoken") or payload.get("session_key")
-    if not server_uri or not token:
-        raise RuntimeError("payload has no server_uri or authentication token")
-    url = server_uri.rstrip("/") + EMAIL_SETTINGS_PATH + "?output_mode=json"
-    request = urllib.request.Request(url, headers={"Authorization": "Splunk " + token})
-    context = None
-    if url.lower().startswith("https"):
-        context = ssl.create_default_context()
-        # The management port of a default install has a self-signed certificate.
-        if urllib.parse.urlsplit(url).hostname in LOOPBACK_HOSTS:
-            context.check_hostname = False
-            context.verify_mode = ssl.CERT_NONE
-    with urllib.request.urlopen(request, timeout=30, context=context) as response:
-        data = json.loads(response.read().decode("utf-8"))
-    return data["entry"][0]["content"]
+def parse_btool_stanza(text):
+    """Return the key = value pairs of the [email] stanza in btool output."""
+    settings = {}
+    in_stanza = False
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            in_stanza = line == "[email]"
+        elif in_stanza and "=" in line:
+            key, _, value = line.partition("=")
+            settings[key.strip()] = value.strip()
+    return settings
+
+
+def fetch_email_settings():
+    """Read the merged [email] stanza of alert_actions.conf with btool."""
+    splunk_home = os.environ.get("SPLUNK_HOME")
+    if not splunk_home:
+        raise RuntimeError("SPLUNK_HOME is not set")
+    command = [os.path.join(splunk_home, "bin", "splunk"), "btool", "alert_actions", "list", "email"]
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
+                            encoding="utf-8", errors="replace", timeout=120)
+    if result.returncode != 0:
+        raise RuntimeError("btool exited with %d: %s" % (result.returncode, result.stderr.strip()[:500]))
+    settings = parse_btool_stanza(result.stdout)
+    if not settings:
+        raise RuntimeError("btool returned no [email] stanza")
+    return settings
 
 
 def remove_fields(results_in, results_out):
@@ -221,7 +233,7 @@ def run(payload):
     if not recipients:
         raise ValueError("no recipients configured for alert %s" % search_name)
 
-    settings = fetch_email_settings(payload)
+    settings = fetch_email_settings()
     recipients, removed = apply_allowed_domains(recipients, settings.get("allowedDomainList"))
     if removed:
         LOG.warning("Alert %s: recipients removed by allowedDomainList: %s",
@@ -233,9 +245,15 @@ def run(payload):
     if "@" not in sender:
         sender = "%s@%s" % (sender, payload.get("server_host") or socket.getfqdn())
 
+    results_file = payload.get("results_file")
+    if not results_file or not os.path.isfile(results_file):
+        raise FileNotFoundError(
+            "results file %r does not exist; check that forceCsvResults = true is set "
+            "for the mailgz stanza in alert_actions.conf" % results_file)
+
     with tempfile.TemporaryDirectory(prefix="mailgz-") as tmpdir:
         attachment = os.path.join(tmpdir, safe_filename(search_name) + ".csv.gz")
-        rows = remove_fields(payload["results_file"], attachment)
+        rows = remove_fields(results_file, attachment)
         message = build_message(payload, sender, recipients, attachment)
         LOG.info("Sending alert %s (%d rows) to: %s", search_name, rows, ", ".join(recipients))
         send_message(message, sender, recipients, settings)

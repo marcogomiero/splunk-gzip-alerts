@@ -111,7 +111,7 @@ The action exits with a non-zero code when it fails, so Splunk can see the failu
 ## How it works
 
 1. Splunk starts `bin/mailgz.py --execute` and sends a JSON payload on stdin.
-2. The script asks the REST API on the local management port for the `[email]` stanza. It uses the `system_authtoken` that Splunk adds because the action sets `passSystemAuth = true`, so alert owners without admin capabilities can still use the action. It falls back to the `session_key` when that token is missing. The script talks to the management port without checking its certificate only when the address is loopback, because a default install uses a self-signed one.
+2. The script runs `$SPLUNK_HOME/bin/splunk btool alert_actions list email` to read the `[email]` stanza. This needs no token and no REST call, so it works for every alert owner. The action sets `forceCsvResults = true`, because Splunk 10 can otherwise store results in its internal SRS format (`results.srs.zst`) and there would be no gzip CSV to read.
 3. Recipients are parsed and filtered with `allowedDomainList`.
 4. The results file is copied to a temporary directory without the internal columns.
 5. The message is sent, and the temporary files are deleted whether or not the send worked. If reading the settings fails, nothing is sent.
@@ -123,7 +123,7 @@ pip install pytest aiosmtpd
 python3 -m pytest
 ```
 
-The suite has unit tests and end to end tests that run the script as Splunk does: JSON on stdin, a gzip CSV as results file, a fake REST endpoint for `[email]` and a real SMTP server on localhost, including STARTTLS and SMTPS. It runs the same way on Python 3.9 and 3.13. There is no live Splunk in these tests, so the interaction with a real `splunkd` (payload fields, REST permissions, Python selection) was checked against the documentation only.
+The suite has unit tests and end to end tests that run the script as Splunk does: JSON on stdin, a gzip CSV as results file, a fake `splunk btool` for `[email]` and a real SMTP server on localhost, including STARTTLS and SMTPS. It runs the same way on Python 3.9 and 3.13. There is no live Splunk in these tests, so the interaction with a real `splunkd` (payload fields, btool, Python selection) was checked against the documentation only.
 
 To check the package against Splunk's rules:
 
@@ -135,7 +135,8 @@ splunk-appinspect inspect dist/splunk-gzip-alerts-2.0.0.tar.gz --mode precert
 ## Troubleshooting
 
 - The action is not listed under Add Actions: check that the app is enabled and that `metadata/default.meta` still exports `alert_actions/mailgz` globally.
-- `mailgz failed ... HTTP Error 403` in the log: the token in the payload cannot read `alert_actions`. Check that `passSystemAuth = true` is still set in `default/alert_actions.conf` and was not overridden in a `local/` file.
+- `mailgz failed ... btool exited with ...` in the log: the user that runs Splunk cannot run `$SPLUNK_HOME/bin/splunk btool alert_actions list email`. Try the same command by hand as that user.
+- `results file ... does not exist; check that forceCsvResults = true` in the log: the results were not stored as CSV. Check that `forceCsvResults = true` is still set for `[mailgz]` and was not overridden in a `local/` file.
 - `no recipient left after applying allowedDomainList`: every address was outside the allowed domains. The removed addresses are listed in the log.
 - The mail is rejected by the server: `use_tls` or authentication may be required. Authentication is not supported, see above.
 
@@ -143,7 +144,7 @@ splunk-appinspect inspect dist/splunk-gzip-alerts-2.0.0.tar.gz --mode precert
 
 ```
 bin/mailgz.py                 the alert action
-default/alert_actions.conf    action definition, Python version, passSystemAuth
+default/alert_actions.conf    action definition, Python version, forceCsvResults
 default/data/ui/alerts/       recipients field shown in the alert dialog
 default/app.conf              app id, version
 metadata/default.meta         permissions and exports
