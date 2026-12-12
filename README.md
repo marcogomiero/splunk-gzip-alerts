@@ -1,5 +1,7 @@
 # splunk-gzip-alerts
 
+[![test](https://github.com/marcogomiero/splunk-gzip-alerts/actions/workflows/test.yml/badge.svg)](https://github.com/marcogomiero/splunk-gzip-alerts/actions/workflows/test.yml)
+
 A Splunk alert action that emails the full results of a search as a gzip-compressed CSV attachment.
 
 The standard email action caps the attachment at `maxresults` from `alert_actions.conf` (10000 rows by default). When a search returns more, the mail says "Only the first 10000 of 112552 results are included in the attached csv", and raising the limit for every alert is not a good option. This app adds a second action, `mailgz`, that takes the whole results file of the search job, drops the internal columns, compresses it and sends it. A CSV compresses well, so a result set of several hundred thousand rows usually stays small enough for a mail server.
@@ -27,7 +29,7 @@ This writes `dist/splunk-gzip-alerts-<version>.tar.gz`. The tarball holds a fold
 Install it with Splunk Web (Apps > Manage apps > Install app from file) or from the command line:
 
 ```
-$SPLUNK_HOME/bin/splunk install app dist/splunk-gzip-alerts-2.0.0.tar.gz -auth admin:changeme
+$SPLUNK_HOME/bin/splunk install app dist/splunk-gzip-alerts-2.1.0.tar.gz -auth admin:changeme
 ```
 
 Restart Splunk if it asks for it. The app has no UI of its own (`is_visible = 0`). It only adds the alert action.
@@ -59,9 +61,20 @@ In Splunk Web:
 1. Run a search and choose Save As > Alert, or edit an existing alert.
 2. Under Trigger Actions, click Add Actions and pick "Custom Gzipped email".
 3. Enter the recipients, separated by commas, semicolons or new lines.
-4. Save.
+4. Optionally set the subject, the message and the attachment name.
+5. Save.
 
-The message has the subject `Splunk results for <alert name>`, a short text body with the result count and a link to the results, and an attachment named `<alert name>.csv.gz`.
+By default the message has the subject `Splunk results for <alert name>`, a short text body with the result count and a link to the results, and an attachment named `<alert name>.csv.gz`.
+
+The three optional fields change that:
+
+| Field | Parameter | Default |
+|---|---|---|
+| subject | `action.mailgz.param.subject` | `Splunk results for <alert name>` |
+| message | `action.mailgz.param.message` | result count and a link to the results |
+| filename | `action.mailgz.param.filename` | alert name |
+
+The filename has no extension, `.csv.gz` is added. Splunk expands tokens in these fields, for example `$name$`, `$results.count$` or `$job.sid$`. Line breaks in the subject become spaces.
 
 In `savedsearches.conf`, the same alert looks like this:
 
@@ -76,13 +89,15 @@ alert_type = always
 actions = mailgz
 action.mailgz = 1
 action.mailgz.param.recipients = secops@example.com, soc-lead@example.com
+action.mailgz.param.subject = Failed logins, $results.count$ users
+action.mailgz.param.filename = failed-logins
 ```
 
 You can also send a result set from any search, which is handy for a first test. Replace the address with your own:
 
 ```
 index=_internal | head 20000 | table host source sourcetype
-| sendalert mailgz param.recipients="you@example.com"
+| sendalert mailgz param.recipients="you@example.com" param.subject="Test" param.filename="test"
 ```
 
 ## What the attachment contains
@@ -137,7 +152,7 @@ To check the package against Splunk's rules:
 
 ```
 pip install splunk-appinspect
-splunk-appinspect inspect dist/splunk-gzip-alerts-2.0.0.tar.gz --mode precert
+splunk-appinspect inspect dist/splunk-gzip-alerts-2.1.0.tar.gz --mode precert
 ```
 
 ## Troubleshooting

@@ -19,6 +19,11 @@ What the script does:
   4. Sends the message through the SMTP server and deletes the temporary files,
      also when sending fails.
 
+Optional alert parameters: subject, message and filename (without extension).
+Empty means the defaults: "Splunk results for <alert name>", a text with the
+result count and a link, and the alert name. Line breaks in the subject become
+spaces.
+
 Exit code: 0 when the SMTP server accepted the message for every recipient. 1 for
 a wrong command line, 2 for any other failure, 3 when the server accepted the
 message but refused some recipients (the others did get it). Details go to
@@ -43,6 +48,7 @@ Usage examples:
   # Run an alert action from a search, to test the app (SPL):
   #   index=_internal | head 20000 | table _time host source
   #   | sendalert mailgz param.recipients="first@example.com, second@example.com"
+  #   | sendalert mailgz param.recipients="a@example.com" param.subject="Daily report" param.filename="daily-report"
 
   # Minimal payload.json (a real one also holds sid, app, owner, result...):
   #   {
@@ -113,6 +119,17 @@ def safe_filename(name):
     """Make a search name usable as an attachment file name."""
     cleaned = re.sub(r"[^\w.\- ]+", "_", name or "").strip(" .")
     return cleaned[:100] or "results"
+
+
+def one_line(text):
+    """Collapse all whitespace, including line breaks, so a value is safe in a header."""
+    return " ".join((text or "").split())
+
+
+def attachment_name(config, search_name):
+    """Attachment file name: the filename parameter if set, else the search name."""
+    base = re.sub(r"(\.csv)?(\.gz)?$", "", (config.get("filename") or "").strip(), flags=re.I)
+    return safe_filename(base or search_name) + ".csv.gz"
 
 
 def parse_recipients(raw):
@@ -268,18 +285,19 @@ def build_message(payload, sender, recipients, attachment_path):
     config = payload.get("configuration") or {}
     search_name = payload.get("search_name") or "Splunk alert"
     message = EmailMessage()
-    message["Subject"] = "Splunk results for %s" % search_name
+    message["Subject"] = one_line(config.get("subject")) or "Splunk results for %s" % search_name
     message["From"] = sender
     message["To"] = ", ".join(recipients)
     message["Date"] = formatdate(localtime=True)
     message["Message-ID"] = make_msgid(domain=sender.rpartition("@")[2] or None)
-    message.set_content(
+    body = (config.get("message") or "").strip()
+    message.set_content(body or (
         "Your search has returned %s events.\nView custom alert results in Splunk: %s"
-        % (config.get("result_count", "?"), payload.get("results_link", "")))
+        % (config.get("result_count", "?"), payload.get("results_link", ""))))
     with open(attachment_path, "rb") as attachment:
         message.add_attachment(
             attachment.read(), maintype="application", subtype="gzip",
-            filename=safe_filename(search_name) + ".csv.gz")
+            filename=attachment_name(config, search_name))
     return message
 
 

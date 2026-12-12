@@ -249,6 +249,7 @@ class Run:
             "session_key": SESSION_TOKEN,
             "configuration": {"recipients": recipients, "result_count": "2"},
         }
+        payload["configuration"].update(extra.pop("config", {}))
         payload.update(extra)
         env = dict(os.environ, TMPDIR=str(self.tmp), SPLUNK_HOME=str(self.splunk_home))
         return subprocess.run([sys.executable, "-I", SCRIPT, flag], input=json.dumps(payload).encode(),
@@ -554,3 +555,37 @@ def test_empty_results_still_send_a_mail(run, smtp):
     result = run.execute()
     assert result.returncode == 0, result.stderr.decode()
     assert len(sink.envelopes) == 1
+
+
+def test_subject_message_and_filename_parameters(run, smtp):
+    sink, smtp_port = smtp
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
+    config = {"subject": "Failed logins,\r\n 42 users", "message": "See the attachment.",
+              "filename": "failed-logins.csv.gz"}
+    result = run.execute(config=config)
+    assert result.returncode == 0, result.stderr.decode()
+    message = parse(sink.envelopes[0])
+    assert message["Subject"] == "Failed logins, 42 users"
+    assert message.get_body().get_content().strip() == "See the attachment."
+    assert [part.get_filename() for part in message.iter_attachments()] == ["failed-logins.csv.gz"]
+
+
+@pytest.mark.parametrize("filename, expected", [
+    ("report", "report.csv.gz"),
+    ("report.csv", "report.csv.gz"),
+    ("../etc/passwd", "_etc_passwd.csv.gz"),
+    ("", "My report.csv.gz"),
+])
+def test_attachment_name(filename, expected):
+    assert mailgz.attachment_name({"filename": filename}, "My report") == expected
+
+
+def test_empty_parameters_keep_the_defaults(run, smtp):
+    sink, smtp_port = smtp
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
+    result = run.execute(config={"subject": "", "message": "", "filename": ""})
+    assert result.returncode == 0, result.stderr.decode()
+    message = parse(sink.envelopes[0])
+    assert message["Subject"] == "Splunk results for My report"
+    assert "returned 2 events" in message.get_body().get_content()
+    assert [part.get_filename() for part in message.iter_attachments()] == ["My report.csv.gz"]

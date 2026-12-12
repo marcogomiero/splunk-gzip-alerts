@@ -6,4 +6,25 @@
             <span class="help-block">One or more addresses, separated by commas, semicolons or new lines.</span>
         </div>
     </div>
+    <div class="control-group">
+        <label class="control-label" for="mailgz_subject">subject</label>
+        <div class="controls">
+            <input type="text" name="action.mailgz.param.subject" id="mailgz_subject" style="width: 270px;" />
+            <span class="help-block">Optional. Tokens such as $name$ and $results.count$ work. Default: Splunk results for the alert name.</span>
+        </div>
+    </div>
+    <div class="control-group">
+        <label class="control-label" for="mailgz_message">message</label>
+        <div class="controls">
+            <textarea name="action.mailgz.param.message" id="mailgz_message" style="width: 270px; max-width: 270px; height: 60px;"></textarea>
+            <span class="help-block">Optional. Default: the result count and a link to the results.</span>
+        </div>
+    </div>
+    <div class="control-group">
+        <label class="control-label" for="mailgz_filename">filename</label>
+        <div class="controls">
+            <input type="text" name="action.mailgz.param.filename" id="mailgz_filename" style="width: 270px;" />
+            <span class="help-block">Optional. Attachment name without extension. Default: the alert name.</span>
+        </div>
+    </div>
 </form>
