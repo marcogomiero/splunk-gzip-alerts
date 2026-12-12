@@ -1,0 +1,41 @@
+# Changelog
+
+## 2.0.0
+
+Maintained again, with a rewrite of the alert action for Splunk Enterprise 10.x.
+
+Breaking changes
+
+- Python 3 only (3.9 or 3.13). The Python 2 script could not run on Splunk 9 or 10.
+- The sender, SMTP server and TLS settings now come from the `[email]` stanza of
+  `alert_actions.conf` (Settings > Server settings > Email settings). Before, the
+  sender was fixed to `splunk@mydomain.com` and the server to `localhost:25`.
+- `allowedDomainList` of the `[email]` stanza is applied to the recipients.
+- A failed send now makes the action exit with a non-zero code. Before, errors were
+  printed and the script always exited with 0.
+
+Fixes
+
+- Several recipients now work. The old code passed the raw string to `sendmail`.
+- The cleaned file is written to a private temporary directory and removed after
+  sending. Before, `out.csv` was left in the current directory and concurrent alerts
+  overwrote each other.
+- Fields larger than 128 KB no longer stop the export.
+- The attachment name is cleaned, and a search name with a line break cannot inject
+  mail headers.
+- The `fields` list was printed to stdout on every run. That was removed.
+
+Packaging
+
+- `python.version` and `python.required` are declared in `alert_actions.conf`
+  (10.0 reads the first, 10.2 and later read the second), and `alert.execute.cmd` is explicit.
+- `app.conf` has `[id]`, `[package]` and a semver version. `is_configured` is gone.
+- Removed `metadata/local.meta`, which held role names from the original author's
+  server, and the duplicate `default/ui/alerts/mailgz.html` (Splunk reads
+  `default/data/ui/alerts/`).
+- Added tests (pytest, with a local SMTP server and a fake REST endpoint),
+  `build-package.sh` and a full README.
+
+## 1.0
+
+Original release by Raul Macian.
