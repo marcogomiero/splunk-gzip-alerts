@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.0
+
+- New optional parameters `subject`, `message` and `filename`, with fields in the alert
+  dialog. Splunk tokens such as `$name$` work in them.
+- Tests run on GitHub Actions for Python 3.9 and 3.13, with an AppInspect check.
+
 ## 2.0.0
 
 Maintained again, with a rewrite of the alert action for Splunk Enterprise 10.x.
