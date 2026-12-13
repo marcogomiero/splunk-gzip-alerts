@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.1
+
+- The default mail body no longer says "0 events" when the search is run ad hoc with
+  `| sendalert`. Splunk fills `$job.resultCount$` only after the job has finished, so in that
+  case the count is taken from the rows of the attachment. Saved searches still show the
+  token value, which is the total found by the search.
+
 ## 2.1.0
 
 - New optional parameters `subject`, `message` and `filename`, with fields in the alert
