@@ -274,7 +274,31 @@ def attachment_of(envelope):
     return parts[0]
 
 
+def test_result_count_uses_token_when_set():
+    assert mailgz.result_count({"result_count": "112552"}, 50000) == "112552"
+
+
+@pytest.mark.parametrize("token", ["0", "", None, "$job.resultCount$"])
+def test_result_count_falls_back_to_rows(token):
+    config = {} if token is None else {"result_count": token}
+    assert mailgz.result_count(config, 1000) == "1000"
+
+
+def test_result_count_unknown_without_rows():
+    assert mailgz.result_count({}, None) == "?"
+
+
 # ------------------------------------------------------------ end to end
+
+def test_ad_hoc_zero_result_count_uses_attachment_rows(run, smtp):
+    sink, smtp_port = smtp
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port, "from": "splunk"})
+    result = run.execute(config={"result_count": "0"})
+    assert result.returncode == 0, result.stderr.decode()
+    (envelope,) = sink.envelopes
+    body = parse(envelope).get_body(preferencelist=("plain",)).get_content()
+    assert "Your search has returned 2 events." in body
+
 
 def test_sends_gzip_csv_without_internal_columns(run, smtp):
     sink, smtp_port = smtp

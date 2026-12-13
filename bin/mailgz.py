@@ -281,7 +281,19 @@ def remove_fields(results_in, results_out):
     return rows
 
 
-def build_message(payload, sender, recipients, attachment_path):
+def result_count(config, rows):
+    """Result count for the default body.
+
+    Splunk fills $job.resultCount$ only when the job is finished. In an ad hoc
+    | sendalert search it is 0 or empty, so the rows of the attachment are used then.
+    """
+    token = str(config.get("result_count") or "").strip()
+    if token.isdigit() and int(token) > 0:
+        return token
+    return str(rows) if rows is not None else "?"
+
+
+def build_message(payload, sender, recipients, attachment_path, rows=None):
     config = payload.get("configuration") or {}
     search_name = payload.get("search_name") or "Splunk alert"
     message = EmailMessage()
@@ -293,7 +305,7 @@ def build_message(payload, sender, recipients, attachment_path):
     body = (config.get("message") or "").strip()
     message.set_content(body or (
         "Your search has returned %s events.\nView custom alert results in Splunk: %s"
-        % (config.get("result_count", "?"), payload.get("results_link", ""))))
+        % (result_count(config, rows), payload.get("results_link", ""))))
     with open(attachment_path, "rb") as attachment:
         message.add_attachment(
             attachment.read(), maintype="application", subtype="gzip",
@@ -357,7 +369,7 @@ def run(payload):
     with tempfile.TemporaryDirectory(prefix="mailgz-") as tmpdir:
         attachment = os.path.join(tmpdir, safe_filename(search_name) + ".csv.gz")
         rows = remove_fields(results_file, attachment)
-        message = build_message(payload, sender, recipients, attachment)
+        message = build_message(payload, sender, recipients, attachment, rows)
         LOG.info("Sending alert %s (%d rows) to: %s", search_name, rows, ", ".join(recipients))
         refused = send_message(message, sender, recipients, settings)
     if refused:

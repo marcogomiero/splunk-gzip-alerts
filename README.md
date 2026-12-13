@@ -29,7 +29,7 @@ This writes `dist/splunk-gzip-alerts-<version>.tar.gz`. The tarball holds a fold
 Install it with Splunk Web (Apps > Manage apps > Install app from file) or from the command line:
 
 ```
-$SPLUNK_HOME/bin/splunk install app dist/splunk-gzip-alerts-2.1.0.tar.gz -auth admin:changeme
+$SPLUNK_HOME/bin/splunk install app dist/splunk-gzip-alerts-2.1.1.tar.gz -auth admin:changeme
 ```
 
 Restart Splunk if it asks for it. The app has no UI of its own (`is_visible = 0`). It only adds the alert action.
@@ -64,7 +64,7 @@ In Splunk Web:
 4. Optionally set the subject, the message and the attachment name.
 5. Save.
 
-By default the message has the subject `Splunk results for <alert name>`, a short text body with the result count and a link to the results, and an attachment named `<alert name>.csv.gz`.
+By default the message has the subject `Splunk results for <alert name>`, a short text body with the result count and a link to the results (in an ad hoc `| sendalert` search the count is the number of rows in the attachment), and an attachment named `<alert name>.csv.gz`.
 
 The three optional fields change that:
 
@@ -152,7 +152,7 @@ To check the package against Splunk's rules:
 
 ```
 pip install splunk-appinspect
-splunk-appinspect inspect dist/splunk-gzip-alerts-2.1.0.tar.gz --mode precert
+splunk-appinspect inspect dist/splunk-gzip-alerts-2.1.1.tar.gz --mode precert
 ```
 
 ## Troubleshooting

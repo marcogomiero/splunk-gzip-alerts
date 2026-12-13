@@ -10,8 +10,8 @@
 # Usage examples:
 #   ./build-package.sh                  # writes dist/splunk-gzip-alerts-<version>.tar.gz
 #   ./build-package.sh /tmp/out         # writes the tarball in /tmp/out
-#   splunk-appinspect inspect dist/splunk-gzip-alerts-2.1.0.tar.gz --mode precert
-#   $SPLUNK_HOME/bin/splunk install app dist/splunk-gzip-alerts-2.1.0.tar.gz -auth admin:changeme
+#   splunk-appinspect inspect dist/splunk-gzip-alerts-2.1.1.tar.gz --mode precert
+#   $SPLUNK_HOME/bin/splunk install app dist/splunk-gzip-alerts-2.1.1.tar.gz -auth admin:changeme
 
 set -euo pipefail
 
