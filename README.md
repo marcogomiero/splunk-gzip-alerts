@@ -29,7 +29,7 @@ This writes `dist/splunk-gzip-alerts-<version>.tar.gz`. The tarball holds a fold
 Install it with Splunk Web (Apps > Manage apps > Install app from file) or from the command line:
 
 ```
-$SPLUNK_HOME/bin/splunk install app dist/splunk-gzip-alerts-2.1.1.tar.gz -auth admin:changeme
+$SPLUNK_HOME/bin/splunk install app dist/splunk-gzip-alerts-2.2.0.tar.gz -auth admin:changeme
 ```
 
 Restart Splunk if it asks for it. The app has no UI of its own (`is_visible = 0`). It only adds the alert action.
@@ -61,20 +61,24 @@ In Splunk Web:
 1. Run a search and choose Save As > Alert, or edit an existing alert.
 2. Under Trigger Actions, click Add Actions and pick "Custom Gzipped email".
 3. Enter the recipients, separated by commas, semicolons or new lines.
-4. Optionally set the subject, the message and the attachment name.
+4. Optionally set cc, bcc, the subject, the message and the attachment name.
 5. Save.
 
 By default the message has the subject `Splunk results for <alert name>`, a short text body with the result count and a link to the results (in an ad hoc `| sendalert` search the count is the number of rows in the attachment), and an attachment named `<alert name>.csv.gz`.
 
-The three optional fields change that:
+The optional fields change that:
 
 | Field | Parameter | Default |
 |---|---|---|
+| cc | `action.mailgz.param.cc` | none |
+| bcc | `action.mailgz.param.bcc` | none |
 | subject | `action.mailgz.param.subject` | `Splunk results for <alert name>` |
 | message | `action.mailgz.param.message` | result count and a link to the results |
 | filename | `action.mailgz.param.filename` | alert name |
 
 The filename has no extension, `.csv.gz` is added. Splunk expands tokens in these fields, for example `$name$`, `$results.count$` or `$job.sid$`. Line breaks in the subject become spaces.
+
+cc and bcc take the same list format as recipients. The cc addresses are in the `Cc` header. The bcc addresses are only given to the SMTP server, so no recipient sees them in the mail. `allowedDomainList` and the address check apply to all three fields, and an address given twice gets the mail once.
 
 In `savedsearches.conf`, the same alert looks like this:
 
@@ -127,7 +131,7 @@ The action exits with a non-zero code when it fails, so Splunk can see the failu
 
 - Use the trigger option **Once** in the alert. With **For each result** Splunk starts the action once per result, and each run mails the whole file.
 - A search with zero results still sends a mail, with an empty attachment.
-- A recipient that is not a plain `name@domain.tld` address stops the send. Names such as `Rossi, Mario <m@example.com>` are not accepted, use plain addresses.
+- A recipient, cc or bcc address that is not a plain `name@domain.tld` address stops the send. Names such as `Rossi, Mario <m@example.com>` are not accepted, use plain addresses.
 - If the SMTP server refuses some recipients, the others still get the mail and the action exits with code 3.
 - In an ad hoc `| sendalert` search the Statistics preview can start the action more than once, so you may get several mails while testing. A saved search runs it once.
 
@@ -152,7 +156,7 @@ To check the package against Splunk's rules:
 
 ```
 pip install splunk-appinspect
-splunk-appinspect inspect dist/splunk-gzip-alerts-2.1.1.tar.gz --mode precert
+splunk-appinspect inspect dist/splunk-gzip-alerts-2.2.0.tar.gz --mode precert
 ```
 
 ## Troubleshooting
@@ -168,7 +172,7 @@ splunk-appinspect inspect dist/splunk-gzip-alerts-2.1.1.tar.gz --mode precert
 ```
 bin/mailgz.py                 the alert action
 default/alert_actions.conf    action definition, Python version, forceCsvResults
-default/data/ui/alerts/       recipients field shown in the alert dialog
+default/data/ui/alerts/       recipients, cc, bcc and other fields shown in the alert dialog
 default/app.conf              app id, version
 metadata/default.meta         permissions and exports
 README/*.spec                 spec files for the action parameters

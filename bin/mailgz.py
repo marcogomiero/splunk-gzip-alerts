@@ -13,13 +13,17 @@ What the script does:
      settings as Settings > Server settings > Email settings), with
      "splunk btool", or from the conf files if btool fails. No token or REST call
      is needed.
-  2. Removes the recipients that allowedDomainList does not permit.
+  2. Removes the recipients, cc and bcc addresses that allowedDomainList does
+     not permit.
   3. Copies the results to a gzip CSV in a private temporary directory, without
      the columns whose name starts with "_" (_time, _raw, __mv_*, ...).
   4. Sends the message through the SMTP server and deletes the temporary files,
      also when sending fails.
 
-Optional alert parameters: subject, message and filename (without extension).
+Optional alert parameters: cc, bcc, subject, message and filename (without
+extension). cc and bcc take the same address list as recipients. The cc addresses
+appear in the Cc header. The bcc addresses are only in the SMTP envelope, so no
+one sees them in the mail.
 Empty means the defaults: "Splunk results for <alert name>", a text with the
 result count and a link, and the alert name. Line breaks in the subject become
 spaces.
@@ -49,6 +53,7 @@ Usage examples:
   #   index=_internal | head 20000 | table _time host source
   #   | sendalert mailgz param.recipients="first@example.com, second@example.com"
   #   | sendalert mailgz param.recipients="a@example.com" param.subject="Daily report" param.filename="daily-report"
+  #   | sendalert mailgz param.recipients="a@example.com" param.cc="b@example.com" param.bcc="c@example.com"
 
   # Minimal payload.json (a real one also holds sid, app, owner, result...):
   #   {
@@ -136,6 +141,16 @@ def parse_recipients(raw):
     """Split a recipients string on commas, semicolons and newlines."""
     text = re.sub(r"[;\r\n]+", ",", raw or "")
     return [address for _, address in getaddresses([text]) if address]
+
+
+def unique_addresses(addresses):
+    """Drop repeated addresses (case-insensitive), keeping the first of each."""
+    seen, result = set(), []
+    for address in addresses:
+        if address.lower() not in seen:
+            seen.add(address.lower())
+            result.append(address)
+    return result
 
 
 def apply_allowed_domains(recipients, allowed_domain_list):
@@ -293,13 +308,15 @@ def result_count(config, rows):
     return str(rows) if rows is not None else "?"
 
 
-def build_message(payload, sender, recipients, attachment_path, rows=None):
+def build_message(payload, sender, recipients, attachment_path, rows=None, cc=()):
     config = payload.get("configuration") or {}
     search_name = payload.get("search_name") or "Splunk alert"
     message = EmailMessage()
     message["Subject"] = one_line(config.get("subject")) or "Splunk results for %s" % search_name
     message["From"] = sender
     message["To"] = ", ".join(recipients)
+    if cc:
+        message["Cc"] = ", ".join(cc)
     message["Date"] = formatdate(localtime=True)
     message["Message-ID"] = make_msgid(domain=sender.rpartition("@")[2] or None)
     body = (config.get("message") or "").strip()
@@ -345,20 +362,27 @@ def send_message(message, sender, recipients, settings):
 def run(payload):
     config = payload.get("configuration") or {}
     search_name = payload.get("search_name") or "Splunk alert"
-    recipients = parse_recipients(config.get("recipients"))
-    if not recipients:
+    to_list = parse_recipients(config.get("recipients"))
+    cc_list = parse_recipients(config.get("cc"))
+    bcc_list = parse_recipients(config.get("bcc"))
+    if not to_list:
         raise ValueError("no recipients configured for alert %s" % search_name)
-    invalid = [a for a in recipients if not ADDRESS_RE.fullmatch(a)]
+    invalid = [a for a in to_list + cc_list + bcc_list if not ADDRESS_RE.fullmatch(a)]
     if invalid:
         raise ValueError("invalid recipient(s): %s" % ", ".join(invalid))
 
     settings = fetch_email_settings()
-    recipients, removed = apply_allowed_domains(recipients, settings.get("allowedDomainList"))
+    allowed_domains = settings.get("allowedDomainList")
+    to_list, removed = apply_allowed_domains(to_list, allowed_domains)
+    cc_list, removed_cc = apply_allowed_domains(cc_list, allowed_domains)
+    bcc_list, removed_bcc = apply_allowed_domains(bcc_list, allowed_domains)
+    removed += removed_cc + removed_bcc
     if removed:
         LOG.warning("Alert %s: recipients removed by allowedDomainList: %s",
                     search_name, ", ".join(removed))
-    if not recipients:
+    if not to_list:
         raise ValueError("no recipient left after applying allowedDomainList")
+    recipients = unique_addresses(to_list + cc_list + bcc_list)
 
     sender = (settings.get("from") or "splunk").strip()
     if "@" not in sender:
@@ -369,7 +393,7 @@ def run(payload):
     with tempfile.TemporaryDirectory(prefix="mailgz-") as tmpdir:
         attachment = os.path.join(tmpdir, safe_filename(search_name) + ".csv.gz")
         rows = remove_fields(results_file, attachment)
-        message = build_message(payload, sender, recipients, attachment, rows)
+        message = build_message(payload, sender, to_list, attachment, rows, cc_list)
         LOG.info("Sending alert %s (%d rows) to: %s", search_name, rows, ", ".join(recipients))
         refused = send_message(message, sender, recipients, settings)
     if refused:
