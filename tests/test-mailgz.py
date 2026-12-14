@@ -563,6 +563,63 @@ def test_invalid_recipients_stop_the_send(run, smtp, recipients):
     assert "invalid recipient" in result.stderr.decode()
 
 
+def test_cc_is_in_header_and_bcc_only_in_envelope(run, smtp):
+    sink, smtp_port = smtp
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
+    result = run.execute(recipients="a@example.com", config={"cc": "b@example.com; c@example.com", "bcc": "d@example.com"})
+    assert result.returncode == 0, result.stderr.decode()
+    (envelope,) = sink.envelopes
+    assert envelope.rcpt_tos == ["a@example.com", "b@example.com", "c@example.com", "d@example.com"]
+    message = parse(envelope)
+    assert message["To"] == "a@example.com"
+    assert message["Cc"] == "b@example.com, c@example.com"
+    assert message["Bcc"] is None
+    assert "d@example.com" not in envelope.content.decode("utf-8", "replace")
+
+
+def test_without_cc_and_bcc_there_is_no_cc_header(run, smtp):
+    sink, smtp_port = smtp
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
+    assert run.execute().returncode == 0
+    assert parse(sink.envelopes[0])["Cc"] is None
+
+
+def test_repeated_address_gets_the_mail_once(run, smtp):
+    sink, smtp_port = smtp
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
+    result = run.execute(recipients="a@example.com", config={"cc": "A@example.com", "bcc": "a@example.com, b@example.com"})
+    assert result.returncode == 0, result.stderr.decode()
+    assert sink.envelopes[0].rcpt_tos == ["a@example.com", "b@example.com"]
+
+
+@pytest.mark.parametrize("field", ["cc", "bcc"])
+def test_allowed_domain_list_applies_to_cc_and_bcc(run, smtp, field):
+    sink, smtp_port = smtp
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port, "allowedDomainList": "example.com"})
+    result = run.execute(recipients="a@example.com", config={field: "b@evil.org, c@example.com"})
+    assert result.returncode == 0, result.stderr.decode()
+    assert sink.envelopes[0].rcpt_tos == ["a@example.com", "c@example.com"]
+    assert "b@evil.org" in result.stderr.decode()
+
+
+@pytest.mark.parametrize("field", ["cc", "bcc"])
+def test_invalid_cc_or_bcc_stops_the_send(run, smtp, field):
+    sink, smtp_port = smtp
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
+    result = run.execute(config={field: "not-an-address"})
+    assert result.returncode == 2
+    assert sink.envelopes == []
+    assert "invalid recipient" in result.stderr.decode()
+
+
+def test_cc_alone_does_not_replace_recipients(run, smtp):
+    sink, smtp_port = smtp
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
+    result = run.execute(recipients="", config={"cc": "b@example.com"})
+    assert result.returncode == 2
+    assert sink.envelopes == []
+
+
 def test_message_has_date_and_message_id(run, smtp):
     sink, smtp_port = smtp
     run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})

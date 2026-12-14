@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.0
+
+- New optional parameters `cc` and `bcc`, with fields in the alert dialog. They take the
+  same list format as `recipients`. The cc addresses are in the `Cc` header, the bcc
+  addresses are only in the SMTP envelope. `allowedDomainList` and the address check
+  apply to both, and an address listed twice gets the mail once.
+
 ## 2.1.1
 
 - The default mail body no longer says "0 events" when the search is run ad hoc with
