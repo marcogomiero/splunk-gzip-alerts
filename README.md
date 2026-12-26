@@ -29,7 +29,7 @@ This writes `dist/splunk-gzip-alerts-<version>.tar.gz`. The tarball holds a fold
 Install it with Splunk Web (Apps > Manage apps > Install app from file) or from the command line:
 
 ```
-$SPLUNK_HOME/bin/splunk install app dist/splunk-gzip-alerts-2.2.0.tar.gz -auth admin:changeme
+$SPLUNK_HOME/bin/splunk install app dist/splunk-gzip-alerts-2.2.1.tar.gz -auth admin:changeme
 ```
 
 Restart Splunk if it asks for it. The app has no UI of its own (`is_visible = 0`). It only adds the alert action.
@@ -156,7 +156,7 @@ To check the package against Splunk's rules:
 
 ```
 pip install splunk-appinspect
-splunk-appinspect inspect dist/splunk-gzip-alerts-2.2.0.tar.gz --mode precert
+splunk-appinspect inspect dist/splunk-gzip-alerts-2.2.1.tar.gz --mode precert
 ```
 
 ## Troubleshooting
@@ -174,11 +174,16 @@ bin/mailgz.py                 the alert action
 default/alert_actions.conf    action definition, Python version, forceCsvResults
 default/data/ui/alerts/       recipients, cc, bcc and other fields shown in the alert dialog
 default/app.conf              app id, version
+LICENSE                       MIT license
 metadata/default.meta         permissions and exports
 README/*.spec                 spec files for the action parameters
 tests/                        pytest suite
 build-package.sh              builds the installable tarball
 ```
+
+## License
+
+MIT, see `LICENSE`.
 
 ## Credits
 

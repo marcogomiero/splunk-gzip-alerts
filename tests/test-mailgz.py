@@ -620,6 +620,27 @@ def test_cc_alone_does_not_replace_recipients(run, smtp):
     assert sink.envelopes == []
 
 
+@pytest.mark.parametrize("raw, expected", [
+    ("a@@b.com, c@d.com", ["a@@b.com", "c@d.com"]),
+    ("a@example.com; b@example.com\nc@example.com", ["a@example.com", "b@example.com", "c@example.com"]),
+    ("Mario <m@example.com>", ["m@example.com"]),
+    (" , ,", []),
+    (None, []),
+])
+def test_parse_recipients_keeps_malformed_pieces(raw, expected):
+    assert mailgz.parse_recipients(raw) == expected
+
+
+def test_malformed_address_is_named_and_the_others_are_not_dropped(run, smtp):
+    sink, smtp_port = smtp
+    run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})
+    result = run.execute(recipients="marco@@example.com, ok@example.com")
+    assert result.returncode == 2
+    assert sink.envelopes == []
+    assert "invalid recipient(s): marco@@example.com" in result.stderr.decode()
+    assert "no recipients configured" not in result.stderr.decode()
+
+
 def test_message_has_date_and_message_id(run, smtp):
     sink, smtp_port = smtp
     run.email_settings({"mailserver": "127.0.0.1:%d" % smtp_port})

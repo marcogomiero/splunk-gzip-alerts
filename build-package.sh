@@ -10,8 +10,8 @@
 # Usage examples:
 #   ./build-package.sh                  # writes dist/splunk-gzip-alerts-<version>.tar.gz
 #   ./build-package.sh /tmp/out         # writes the tarball in /tmp/out
-#   splunk-appinspect inspect dist/splunk-gzip-alerts-2.2.0.tar.gz --mode precert
-#   $SPLUNK_HOME/bin/splunk install app dist/splunk-gzip-alerts-2.2.0.tar.gz -auth admin:changeme
+#   splunk-appinspect inspect dist/splunk-gzip-alerts-2.2.1.tar.gz --mode precert
+#   $SPLUNK_HOME/bin/splunk install app dist/splunk-gzip-alerts-2.2.1.tar.gz -auth admin:changeme
 
 set -euo pipefail
 
@@ -29,6 +29,7 @@ mkdir -p "$STAGE/$APP_ID" "$OUT_DIR"
 for item in README appserver bin default metadata; do
     cp -R "$ROOT/$item" "$STAGE/$APP_ID/$item"
 done
+cp "$ROOT/LICENSE" "$STAGE/$APP_ID/LICENSE"
 find "$STAGE" -name '__pycache__' -type d -prune -exec rm -rf {} +
 find "$STAGE" -name '.DS_Store' -delete
 

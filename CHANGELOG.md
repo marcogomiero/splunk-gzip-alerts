@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.2.1
+
+- An address that cannot be parsed, such as `name@@example.com`, is now named in the
+  error ("invalid recipient(s): ..."). Before, the whole list was dropped and the log
+  said that no recipients were configured.
+- The app is released under the MIT license. `LICENSE` is in the package.
+- Removed `bin/mailgz.py.orig`, the Python 2 script of the original app.
+- Added `appIcon.png` and `appIcon_2x.png`.
+- `sc_admin` can write the app permissions, next to `admin` and `power`.
+- The author in `app.conf` credits both the original author and the maintainer.
+
 ## 2.2.0
 
 - New optional parameters `cc` and `bcc`, with fields in the alert dialog. They take the

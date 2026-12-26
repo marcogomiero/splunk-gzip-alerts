@@ -2,7 +2,7 @@
 # Application-level permissions
 
 []
-access = read : [ * ], write : [ admin, power ]
+access = read : [ * ], write : [ admin, sc_admin, power ]
 
 ### EVENT TYPES
 
@@ -35,7 +35,7 @@ access = read : [ * ], write : [ * ]
 export = system
 
 [alert_actions/mailgz]
-access = read : [ * ], write : [ admin, power ]
+access = read : [ * ], write : [ admin, sc_admin, power ]
 export = system
 owner = nobody
 version = 6.5.2

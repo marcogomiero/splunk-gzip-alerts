@@ -138,9 +138,19 @@ def attachment_name(config, search_name):
 
 
 def parse_recipients(raw):
-    """Split a recipients string on commas, semicolons and newlines."""
-    text = re.sub(r"[;\r\n]+", ",", raw or "")
-    return [address for _, address in getaddresses([text]) if address]
+    """Split an address list on commas, semicolons and newlines.
+
+    A piece that cannot be parsed as an address is kept as written, so that the
+    address check names it instead of dropping it (and the others) silently.
+    """
+    addresses = []
+    for token in re.split(r"[,;\r\n]+", raw or ""):
+        token = token.strip()
+        if not token:
+            continue
+        parsed = [address for _, address in getaddresses([token]) if address]
+        addresses.append(parsed[0] if len(parsed) == 1 else token)
+    return addresses
 
 
 def unique_addresses(addresses):
